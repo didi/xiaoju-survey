@@ -38,6 +38,7 @@
         <minio.version>8.5.4</minio.version>
         <aliyun.oss.version>3.18.2</aliyun.oss.version>
         <qiniuyun.oss.version>7.18.0</qiniuyun.oss.version>
+        <poi.version>4.1.2</poi.version>
     </properties>
 
     <dependencyManagement>
@@ -106,6 +107,11 @@
                 <groupId>com.qiniu</groupId>
                 <artifactId>qiniu-java-sdk</artifactId>
                 <version>${qiniuyun.oss.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.poi</groupId>
+                <artifactId>poi-ooxml</artifactId>
+                <version>${poi.version}</version>
             </dependency>
         </dependencies>
 

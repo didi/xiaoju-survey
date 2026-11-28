@@ -42,8 +42,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -64,6 +65,10 @@ public class DownloadTaskServiceImpl implements DownloadTaskService {
 
     private static final String[] FILE_SIZE_UNITS = {"Bytes", "KB", "MB", "GB", "TB"};
 
+    private static final double FILE_SIZE_UNIT_BASE = 1024D;
+
+    private static final String PATH_SEPARATOR_REGEX = "\\.";
+
     /**
      * 待执行任务队列，串行消费
      */
@@ -77,11 +82,17 @@ public class DownloadTaskServiceImpl implements DownloadTaskService {
     /**
      * 单线程执行器，保证任务串行执行
      */
-    private final ExecutorService taskExecutor = Executors.newSingleThreadExecutor(runnable -> {
-        Thread thread = new Thread(runnable, "download-task-executor");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private final ExecutorService taskExecutor = new ThreadPoolExecutor(
+            1,
+            1,
+            0L,
+            TimeUnit.MILLISECONDS,
+            new LinkedBlockingQueue<>(),
+            runnable -> {
+                Thread thread = new Thread(runnable, "download-task-executor");
+                thread.setDaemon(true);
+                return thread;
+            });
 
     @Resource
     private MongoRepository mongoRepository;
@@ -207,39 +218,9 @@ public class DownloadTaskServiceImpl implements DownloadTaskService {
             updateTaskStatus(taskInfo.getId(), DownloadTaskStatusEnum.COMPUTING);
 
             // 开始计算任务
-            String surveyId = taskInfo.getSurveyId();
-            boolean isMasked = readIsMasked(taskInfo);
             List<String> xlsxHead = new ArrayList<>();
             List<List<Object>> xlsxBody = new ArrayList<>();
-
-            DataTableParam dataTableParam = new DataTableParam();
-            dataTableParam.setSurveyId(surveyId);
-            dataTableParam.setIsMasked(isMasked);
-            dataTableParam.setPageSize(EXPORT_PAGE_SIZE);
-
-            long total = 0;
-            int pageIndex = 1;
-            int pageTotal = 1;
-            while (pageIndex <= pageTotal) {
-                dataTableParam.setPage(pageIndex);
-                DataTableVO dataTable = dataStatisticService.getDataTable(dataTableParam);
-                if (pageIndex == 1) {
-                    total = dataTable.getTotal() == null ? 0 : dataTable.getTotal();
-                    pageTotal = (int) Math.ceil((double) total / EXPORT_PAGE_SIZE);
-                    for (DataTableVO.ListHeadItem headItem : dataTable.getListHead()) {
-                        xlsxHead.add(stripHtml(headItem.getTitle()));
-                    }
-                }
-                for (Map<String, Object> bodyItem : dataTable.getListBody()) {
-                    List<Object> bodyData = new ArrayList<>();
-                    for (DataTableVO.ListHeadItem headItem : dataTable.getListHead()) {
-                        Object val = getByPath(bodyItem, headItem.getField());
-                        bodyData.add(val instanceof String ? stripHtml((String) val) : val);
-                    }
-                    xlsxBody.add(bodyData);
-                }
-                pageIndex++;
-            }
+            collectExportData(taskInfo.getSurveyId(), readIsMasked(taskInfo), xlsxHead, xlsxBody);
 
             byte[] buffer = buildXlsx(xlsxHead, xlsxBody);
 
@@ -262,6 +243,44 @@ public class DownloadTaskServiceImpl implements DownloadTaskService {
             updateTaskStatus(taskInfo.getId(), DownloadTaskStatusEnum.FAILED);
             log.error("导出文件失败 taskId: {}, surveyId: {}, message: {}", taskInfo.getId(), taskInfo.getSurveyId(),
                     e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 分页拉取并组装导出表头和表体数据
+     */
+    private void collectExportData(String surveyId, boolean isMasked,
+                                   List<String> xlsxHead, List<List<Object>> xlsxBody) {
+        DataTableParam dataTableParam = new DataTableParam();
+        dataTableParam.setSurveyId(surveyId);
+        dataTableParam.setIsMasked(isMasked);
+        dataTableParam.setPageSize(EXPORT_PAGE_SIZE);
+
+        int pageIndex = 1;
+        int pageTotal = 1;
+        while (pageIndex <= pageTotal) {
+            dataTableParam.setPage(pageIndex);
+            DataTableVO dataTable = dataStatisticService.getDataTable(dataTableParam);
+            if (pageIndex == 1) {
+                long total = dataTable.getTotal() == null ? 0 : dataTable.getTotal();
+                pageTotal = (int) Math.ceil((double) total / EXPORT_PAGE_SIZE);
+                if (!CollectionUtils.isEmpty(dataTable.getListHead())) {
+                    for (DataTableVO.ListHeadItem headItem : dataTable.getListHead()) {
+                        xlsxHead.add(stripHtml(headItem.getTitle()));
+                    }
+                }
+            }
+            if (!CollectionUtils.isEmpty(dataTable.getListBody()) && !CollectionUtils.isEmpty(dataTable.getListHead())) {
+                for (Map<String, Object> bodyItem : dataTable.getListBody()) {
+                    List<Object> bodyData = new ArrayList<>();
+                    for (DataTableVO.ListHeadItem headItem : dataTable.getListHead()) {
+                        Object val = getByPath(bodyItem, headItem.getField());
+                        bodyData.add(val instanceof String ? stripHtml((String) val) : val);
+                    }
+                    xlsxBody.add(bodyData);
+                }
+            }
+            pageIndex++;
         }
     }
 
@@ -327,8 +346,8 @@ public class DownloadTaskServiceImpl implements DownloadTaskService {
             return fileSize;
         }
         int unitIndex = 0;
-        while (size >= 1024 && unitIndex < FILE_SIZE_UNITS.length - 1) {
-            size /= 1024;
+        while (size >= FILE_SIZE_UNIT_BASE && unitIndex < FILE_SIZE_UNITS.length - 1) {
+            size /= FILE_SIZE_UNIT_BASE;
             unitIndex++;
         }
         return Math.round(size) + " " + FILE_SIZE_UNITS[unitIndex];
@@ -359,13 +378,15 @@ public class DownloadTaskServiceImpl implements DownloadTaskService {
             return "";
         }
         Object current = data;
-        for (String key : path.split("\\.")) {
+        for (String key : path.split(PATH_SEPARATOR_REGEX)) {
             if (!(current instanceof Map)) {
-                return "";
+                current = "";
+                break;
             }
             current = ((Map<?, ?>) current).get(key);
             if (current == null) {
-                return "";
+                current = "";
+                break;
             }
         }
         return current;

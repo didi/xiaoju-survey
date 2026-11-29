@@ -159,7 +159,7 @@ public class DownloadTaskServiceImpl implements DownloadTaskService {
     @Override
     public DownloadTaskVO getDownloadTaskById(String taskId) {
         DownloadTask task = findTaskById(taskId);
-        if (task == null) {
+        if (task == null || Boolean.TRUE.equals(task.getIsDeleted())) {
             return null;
         }
         return convertToVO(task);
@@ -167,14 +167,14 @@ public class DownloadTaskServiceImpl implements DownloadTaskService {
 
     @Override
     public boolean deleteDownloadTask(String taskId, String operator, String operatorId) {
-        Query query = new Query(Criteria.where("_id").is(taskId));
+        Query query = new Query(Criteria.where("_id").is(taskId).and("isDeleted").ne(true));
         Update update = new Update();
         update.set("isDeleted", true);
         update.set("operator", operator);
         update.set("operatorId", operatorId);
         update.set("deletedAt", System.currentTimeMillis());
-        mongoRepository.updateFirst(query, update, DownloadTask.class);
-        return true;
+        DownloadTask updated = mongoRepository.findAndModify(query, update, DownloadTask.class);
+        return updated != null;
     }
 
     @Override

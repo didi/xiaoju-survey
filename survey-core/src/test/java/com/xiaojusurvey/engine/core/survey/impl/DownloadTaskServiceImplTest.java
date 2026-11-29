@@ -159,9 +159,31 @@ public class DownloadTaskServiceImplTest {
     }
 
     @Test
+    public void getDownloadTaskByIdDeleted() {
+        DownloadTask task = new DownloadTask();
+        task.setId("t1");
+        task.setIsDeleted(true);
+        Mockito.when(mongoRepository.findById("t1", DownloadTask.class)).thenReturn(task);
+        DownloadTaskVO vo = downloadTaskService.getDownloadTaskById("t1");
+        Assert.assertNull(vo);
+    }
+
+    @Test
     public void deleteDownloadTask() {
+        DownloadTask task = new DownloadTask();
+        task.setId("t1");
+        Mockito.when(mongoRepository.findAndModify(Mockito.any(), Mockito.any(), Mockito.eq(DownloadTask.class)))
+                .thenReturn(task);
         boolean deleted = downloadTaskService.deleteDownloadTask("t1", "maple", "123");
         Assert.assertTrue(deleted);
-        Mockito.verify(mongoRepository).updateFirst(Mockito.any(), Mockito.any(), Mockito.eq(DownloadTask.class));
+        Mockito.verify(mongoRepository).findAndModify(Mockito.any(), Mockito.any(), Mockito.eq(DownloadTask.class));
+    }
+
+    @Test
+    public void deleteDownloadTaskNotFoundOrAlreadyDeleted() {
+        Mockito.when(mongoRepository.findAndModify(Mockito.any(), Mockito.any(), Mockito.eq(DownloadTask.class)))
+                .thenReturn(null);
+        boolean deleted = downloadTaskService.deleteDownloadTask("t1", "maple", "123");
+        Assert.assertFalse(deleted);
     }
 }
